@@ -1,6 +1,6 @@
 ﻿import jwt from "jsonwebtoken";
 
-export const authMiddleware = (req, res, next) => {
+export const authMiddleware = (req, res, next, deps = {}) => {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -10,7 +10,9 @@ export const authMiddleware = (req, res, next) => {
   const token = authHeader.split(" ")[1];
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const verify = deps.verify || jwt.verify;
+    const secret = deps.secret !== undefined ? deps.secret : process.env.JWT_SECRET;
+    const decoded = verify(token, secret);
     req.user = { id: decoded.id, email: decoded.email };
     return next();
   } catch (error) {

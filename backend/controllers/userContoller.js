@@ -1,7 +1,7 @@
 ﻿import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 
-import { createUser, getUserdata, getUserById } from "../models/userModel.js";
+import { createUser, getUserdata, getUserById, updateUserProfile } from "../models/userModel.js";
 
 const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -86,6 +86,43 @@ export const getProfile = async (req, res, next) => {
       return res.status(404).json({ message: "User not found" });
     }
     return res.status(200).json({ user });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const updateProfile = async (req, res, next, deps = {}) => {
+  try {
+    const name = typeof req.body.name === "string" ? req.body.name.trim() : "";
+    const email = typeof req.body.email === "string" ? req.body.email.trim().toLowerCase() : "";
+
+    if (!name || !email) {
+      return res.status(400).json({ message: "Name and email are required" });
+    }
+    if (name.length > 100) {
+      return res.status(400).json({ message: "Name must be at most 100 characters" });
+    }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ message: "A valid email is required" });
+    }
+
+    const findByEmail = deps.getUserdata || getUserdata;
+    const updateById = deps.updateUserProfile || updateUserProfile;
+
+    const existingUser = await findByEmail(email);
+    if (existingUser && Number(existingUser.id) !== Number(req.user.id)) {
+      return res.status(409).json({ message: "Email is already registered" });
+    }
+
+    const result = await updateById(req.user.id, name, email);
+    if (!result || result.affectedRows === 0) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    return res.status(200).json({
+      message: "Profile updated successfully",
+      user: { id: req.user.id, name, email },
+    });
   } catch (error) {
     return next(error);
   }

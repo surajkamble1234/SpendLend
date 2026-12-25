@@ -55,3 +55,18 @@ export async function getProfile(token) {
     headers: { Authorization: `Bearer ${token}` },
   });
 }
+
+export async function updateProfile(token, name, email) {
+  if (!token) {
+    throw new Error("Please log in first.");
+  }
+
+  return callApi(`${API_BASE_URL}/user/profile`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ name, email }),
+  });
+}

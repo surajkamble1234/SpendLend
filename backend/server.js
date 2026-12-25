@@ -1,9 +1,13 @@
 ﻿import dotenv from "dotenv";
+console.log('DEBUG: server.js loaded');
 import express from "express";
 import cors from "cors";
 
 import "./config/db.js";
 import userRoutes from "./routes/userRoutes.js";
+import groupRoutes from "./routes/groupRoutes.js";
+import personalRoutes from "./routes/personalRoutes.js";
+import personalImportRoutes from "./routes/personalImportRoutes.js";
 import { notFoundHandler, errorHandler } from "./middlewares/errorHandler.js";
 import { validateEnv } from "./config/env.js";
 
@@ -24,6 +28,9 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/user", userRoutes);
+app.use("/api/groups", groupRoutes);
+app.use("/api/personal", personalRoutes);
+app.use("/api/personal", personalImportRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
