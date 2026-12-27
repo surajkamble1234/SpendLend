@@ -1,4 +1,5 @@
 ﻿import { useEffect, useState } from "react";
+import LandingPage from "./components/landing/LandingPage.jsx";
 import RegisterPage from "./components/RegisterPage.jsx";
 import LoginPage from "./components/LoginPage.jsx";
 import DashboardPage from "./components/DashboardPage.jsx";
@@ -8,13 +9,15 @@ import GroupDetailsPage from "./components/GroupDetailsPage.jsx";
 import ExpensesPage from "./components/ExpensesPage.jsx";
 import PersonalFinancePage from "./components/PersonalFinancePage.jsx";
 import DashboardLayout from "./components/layout/DashboardLayout.jsx";
+import ReportsPage from "./components/reports/ReportsPage.jsx";
+import LendingBorrowingPage from "./components/lending/LendingBorrowingPage.jsx";
 import { getToken, clearAuth, getUser } from "./utils/authStorage.js";
 
-const PROTECTED_PAGES = ["dashboard", "groups", "groupDetails", "expenses", "personal-finance", "profile"];
-const AUTH_PAGES = ["login", "register"];
+const PROTECTED_PAGES = ["dashboard", "groups", "groupDetails", "expenses", "personal-finance", "profile", "reports", "lending"];
+const PUBLIC_PAGES = ["landing", "login", "register"];
 
 function App() {
-  const [page, setPage] = useState(getToken() ? "dashboard" : "login");
+  const [page, setPage] = useState(getToken() ? "dashboard" : "landing");
   const [selectedGroupId, setSelectedGroupId] = useState(null);
   const [groupsMessage, setGroupsMessage] = useState("");
 
@@ -27,7 +30,7 @@ function App() {
           return "login";
         }
 
-        if (token && AUTH_PAGES.includes(currentPage)) {
+        if (token && PUBLIC_PAGES.includes(currentPage)) {
           return "dashboard";
         }
 
@@ -37,6 +40,10 @@ function App() {
 
     return () => clearInterval(timer);
   }, []);
+
+  function goToLanding() {
+    setPage("landing");
+  }
 
   function goToLogin() {
     setPage("login");
@@ -52,6 +59,14 @@ function App() {
 
   function goToProfile() {
     setPage("profile");
+  }
+
+  function goToReports() {
+    setPage("reports");
+  }
+
+  function goToLending() {
+    setPage("lending");
   }
 
   function goToGroups(message = "") {
@@ -86,7 +101,7 @@ function App() {
     clearAuth();
     setSelectedGroupId(null);
     setGroupsMessage("");
-    setPage("login");
+    setPage("landing");
   }
 
   function handleAuthExpired() {
@@ -123,6 +138,16 @@ function App() {
 
     if (nextPage === "profile") {
       goToProfile();
+      return;
+    }
+
+    if (nextPage === "reports") {
+      goToReports();
+      return;
+    }
+
+    if (nextPage === "lending") {
+      goToLending();
       return;
     }
 
@@ -182,6 +207,14 @@ function App() {
           <PersonalFinancePage onAuthExpired={handleAuthExpired} />
         )}
 
+        {page === "reports" && (
+          <ReportsPage onNavigate={handleNavigate} onAuthExpired={handleAuthExpired} />
+        )}
+
+        {page === "lending" && (
+          <LendingBorrowingPage onNavigate={handleNavigate} onAuthExpired={handleAuthExpired} />
+        )}
+
         {page === "profile" && (
           <ProfilePage onLogout={handleLogout} onViewGroups={goToGroups} />
         )}
@@ -190,15 +223,20 @@ function App() {
   }
 
   if (page === "register") {
-    return <RegisterPage onSwitchToLogin={goToLogin} />;
+    return <RegisterPage onSwitchToLogin={goToLogin} onBackToHome={goToLanding} />;
   }
 
-  return (
-    <LoginPage
-      onSwitchToRegister={goToRegister}
-      onLoginSuccess={goToDashboard}
-    />
-  );
+  if (page === "login") {
+    return (
+      <LoginPage
+        onSwitchToRegister={goToRegister}
+        onLoginSuccess={goToDashboard}
+        onBackToHome={goToLanding}
+      />
+    );
+  }
+
+  return <LandingPage onLogin={goToLogin} onGetStarted={goToRegister} />;
 }
 
 export default App;

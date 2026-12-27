@@ -26,3 +26,44 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local cert/key material (extra safety)
+*.pem
+*.key
+*.p12
+*.crt
+
+# Local database dumps/backups (explicit only; DO NOT ignore all *.sql migrations/source)
+*.mysqldump.sql
+*.sql.dump
+*.sql.backup
+*.db.dump
+*db_dump*.sql
+*database_dump*.sql
+*db_backup*.sql
+*database_backup*.sql
+
+# Backup copies (narrow; does not hide legitimate JS source)
+*.bak
+*.backup
+/pdfParser_backup.js
+/pdfParser_backup_fixed.js
+
+# Backend-local debug/import artifacts and scratch outputs (no source paths)
+backend/uploads/
+backend/debug_*.mjs
+backend/debug_*.txt
+backend/debug_*.pdf
+backend/debug_*.bin
+backend/*_out.txt
+backend/*_output.txt
+backend/*_test_output.txt
+backend/execution_safety.txt
+backend/full_tests.txt
+backend/migration_tests.txt
+backend/safety.txt
+backend/baseline.txt
+backend/msql.txt
+backend/personal_finance.txt
+backend/planner.txt
+backend/server_output.txt
