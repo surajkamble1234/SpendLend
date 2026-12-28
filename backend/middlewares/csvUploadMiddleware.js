@@ -41,6 +41,9 @@ const upload = multer({
   limits: {
     fileSize: MAX_FILE_SIZE,
     files: 1, // exactly one file
+    fields: 10,
+    parts: 20,
+    fieldSize: 64 * 1024,
   },
 });
 
@@ -64,11 +67,17 @@ export const csvUploadMiddleware = (req, res, next) => {
           message: "File exceeds the 5 MB size limit.",
         });
       }
-      if (uploadError.code === "LIMIT_FILE_COUNT" || uploadError.code === "LIMIT_UNEXPECTED_FILE") {
+      if (
+        uploadError.code === "LIMIT_FILE_COUNT" ||
+        uploadError.code === "LIMIT_UNEXPECTED_FILE" ||
+        uploadError.code === "LIMIT_PART_COUNT" ||
+        uploadError.code === "LIMIT_FIELD_COUNT" ||
+        uploadError.code === "LIMIT_FIELD_VALUE"
+      ) {
         return res.status(400).json({
           success: false,
           error: "INVALID_UPLOAD",
-          message: "Upload exactly one file.",
+          message: "Upload exactly one file with no extra form fields.",
         });
       }
       if (uploadError.message === "INVALID_FILE_TYPE") {

@@ -52,11 +52,15 @@ function requireValue(value, message) {
 }
 
 function normalizeSummaryFilters(filters = {}) {
+  if (typeof filters === "string") {
+    return { month: filters, from: "", to: "" };
+  }
   if (!filters || typeof filters !== "object" || Array.isArray(filters)) {
     throw new Error("Filters must be an object.");
   }
 
   return {
+    month: filters.month === undefined || filters.month === null || filters.month === "" ? "" : String(filters.month),
     from: filters.from === undefined || filters.from === null || filters.from === "" ? "" : String(filters.from),
     to: filters.to === undefined || filters.to === null || filters.to === "" ? "" : String(filters.to),
   };
@@ -74,9 +78,9 @@ export async function getGroupExpenseReport(groupId, token) {
 
 export async function getPersonalFinanceReport(filters = {}, token) {
   const safeToken = requireToken(token);
-  const safeFilters = normalizeSummaryFilters(typeof filters === "string" ? { from: "", to: "" } : filters);
-  // Backward-compatible: some UI passed month string; keep request shape safe by ignoring unknown filter form.
+  const safeFilters = normalizeSummaryFilters(filters);
   const params = new URLSearchParams();
+  if (safeFilters.month) params.set("month", safeFilters.month);
   if (safeFilters.from) params.set("from", safeFilters.from);
   if (safeFilters.to) params.set("to", safeFilters.to);
   const query = params.toString();
@@ -123,7 +127,7 @@ export async function getGroupMemberExpenseReport(groupId, userId, token) {
   const safeGroupId = requireValue(groupId, "Group id is required.");
   const safeUserId = requireValue(userId, "User id is required.");
 
-  return callApi(`${API_BASE_URL}/reports/groups/${encodeURIComponent(safeGroupId)}/member-breakdown/${encodeURIComponent(safeUserId)}/expenses`, {
+  return callApi(`${API_BASE_URL}/reports/groups/${encodeURIComponent(safeGroupId)}/member-breakdown/${encodeURIComponent(safeUserId)}`, {
     method: "GET",
     headers: { Authorization: `Bearer ${safeToken}` },
   });

@@ -6,8 +6,8 @@
   return value;
 }
 
-export function validateEnv() {
-  const required = ["DB_HOST", "DB_USER", "DB_NAME", "JWT_SECRET"];
-  const missing = required.filter((name) => !process.env[name]);
+export function validateEnv(env = process.env) {
+  const required = ["DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME", "JWT_SECRET"];
+  const missing = required.filter((name) => !env[name]);
   return missing;
 }

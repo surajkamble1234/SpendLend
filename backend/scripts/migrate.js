@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runApply, runApplyTargeted, runBaseline, runDryRun, runStatus } from "./lib/migrationRunner.js";
 
 // CLI exit codes:
@@ -13,11 +13,14 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
 
 function usage() {
-  console.log("Usage: node scripts/migrate.js <status|dry-run|apply|baseline> [--confirm <db_name>] [--recover-empty-tracking]");
+  console.log("Usage: node scripts/migrate.js <status|dry-run>");
+  console.log("Usage: node scripts/migrate.js apply --confirm <db_name>");
   console.log("Usage: node scripts/migrate.js apply --only <migration.sql> --confirm <db_name>");
+  console.log("Usage: node scripts/migrate.js baseline --confirm <db_name> [--recover-empty-tracking]");
   console.log("Exit codes: 0=ok, 1=usage/runtime error, 2=status/dry-run blocked by issues");
   console.log("baseline: records existing 001-003 as applied without executing migration SQL; requires --confirm <db_name>");
   console.log("baseline --recover-empty-tracking: guarded recovery only for a canonical empty schema_migrations table after full revalidation");
+  console.log("apply: normal apply requires --confirm <db_name> and is only safe on a genuinely fresh database");
   console.log("apply --only: targeted apply on a tracked database; never executes any other pending migration");
 }
 
@@ -40,7 +43,7 @@ function parseBaselineOptions(argv) {
   return { confirmDbName, recoverEmptyTracking };
 }
 
-function parseApplyOptions(argv) {
+export function parseApplyOptions(argv) {
   let only = null;
   let confirmDbName = null;
   for (let i = 0; i < argv.length; i++) {
@@ -56,9 +59,10 @@ function parseApplyOptions(argv) {
     }
     throw new Error(`Unknown apply option: ${argv[i]}`);
   }
-  if (!only && !confirmDbName) return { targeted: false };
-  if (!only) throw new Error("apply --only requires a migration filename");
-  if (!confirmDbName) throw new Error("targeted apply requires --confirm <db_name>");
+  if (!confirmDbName) {
+    throw new Error(only ? "targeted apply requires --confirm <db_name>" : "apply requires --confirm <db_name>");
+  }
+  if (!only) return { targeted: false, confirmDbName };
   return { targeted: true, only, confirmDbName };
 }
 
@@ -82,7 +86,7 @@ async function main() {
       const options = parseApplyOptions(process.argv.slice(3));
       const result = options.targeted
         ? await runApplyTargeted({ rootDir, only: options.only, confirmDbName: options.confirmDbName })
-        : await runApply({ rootDir });
+        : await runApply({ rootDir, confirmDbName: options.confirmDbName });
       process.exit(result.ok ? 0 : 1);
     }
     if (command === "baseline") {
@@ -100,4 +104,7 @@ async function main() {
   }
 }
 
-main();
+const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isDirectRun) {
+  main();
+}

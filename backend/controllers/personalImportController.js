@@ -5,13 +5,49 @@ import { parsePDFBuffer } from "../utils/pdfParser.js";
 // Controller loaded - PDF parsing uses direct parsePDFBuffer invocation
 
 const MAX_PREVIEW_ROWS = 1000;
+const MAX_TEXT_LENGTH = 255;
+const ALLOWED_PAYMENT_METHODS = new Set([
+  "cash",
+  "upi",
+  "bank_transfer",
+  "card",
+  "other",
+]);
 
 const normalizeDescription = (desc) => {
   if (typeof desc !== "string") return "";
   return desc.trim().toLowerCase();
 };
 
-export const previewImport = async (req, res, next) => {
+const isValidDateOnly = (value) => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+};
+
+const parsePositiveSafeInteger = (value) => {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+
+  return null;
+};
+
+export const previewImport = async (req, res, next, deps = {}) => {
   try {
     // The authenticated user is attached by authMiddleware.
     const userId = req.user && req.user.id;
@@ -126,8 +162,7 @@ export const previewImport = async (req, res, next) => {
     // Step 5: Fetch existing transactions for this user for duplicate detection.
     let existingTransactions = [];
     try {
-      const dbMod = await import("../config/db.js");
-      const db = dbMod.default;
+      const db = deps.pool || req.pool || (await import("../config/db.js")).default;
       const [dbRows] = await db.execute(
         `SELECT id, type, amount_paise, DATE_FORMAT(transaction_date, '%Y-%m-%d') AS transaction_date, description
          FROM personal_transactions
@@ -274,7 +309,7 @@ export const previewImport = async (req, res, next) => {
  * and inserts only eligible transactions within a MySQL transaction.
  * No client-provided user ID is trusted; ownership comes from authMiddleware.
  */
-export const confirmImport = async (req, res, next) => {
+export const confirmImport = async (req, res, next, deps = {}) => {
   try {
     // User ownership comes exclusively from authenticated server-side identity.
     const userId = req.user && req.user.id;
@@ -307,10 +342,19 @@ export const confirmImport = async (req, res, next) => {
       });
     }
 
-    const dbMod = await import("../config/db.js");
-    const db = dbMod.default;
+    if (incoming.length > MAX_PREVIEW_ROWS) {
+      return res.status(400).json({
+        success: false,
+        error: "TOO_MANY_TRANSACTIONS",
+        message: `A maximum of ${MAX_PREVIEW_ROWS} transactions can be confirmed at once.`,
+      });
+    }
 
+    const db = deps.pool || req.pool || (await import("../config/db.js")).default;
     const connection = await db.getConnection();
+    if (!connection) {
+      throw new Error("Database connection unavailable");
+    }
     let transactionStarted = false;
 
     try {
@@ -340,20 +384,51 @@ export const confirmImport = async (req, res, next) => {
         existingMap.get(key).add(normDesc);
       });
 
+      const hasCategoryInput = incoming.some(
+        (tx) =>
+          tx &&
+          typeof tx === "object" &&
+          !Array.isArray(tx) &&
+          tx.categoryId !== undefined &&
+          tx.categoryId !== null &&
+          tx.categoryId !== ""
+      );
+      const categoryTypeById = new Map();
+
+      if (hasCategoryInput) {
+        const [categoryRows] = await connection.execute(
+          "SELECT id, type FROM personal_categories WHERE user_id = ?",
+          [userId]
+        );
+        categoryRows.forEach((row) => {
+          categoryTypeById.set(Number(row.id), row.type);
+        });
+      }
+
       // Track duplicates within this confirmation batch.
       const batchSeen = new Map();
 
       for (const tx of incoming) {
+        const isObject = tx && typeof tx === "object" && !Array.isArray(tx);
         const detail = {
-          date: tx.date,
-          description: tx.description,
-          amountPaise: tx.amountPaise,
-          type: tx.type,
+          date: isObject ? tx.date : undefined,
+          description: isObject ? tx.description : undefined,
+          amountPaise: isObject ? tx.amountPaise : undefined,
+          type: isObject ? tx.type : undefined,
           status: null,
         };
 
+        if (!isObject) {
+          detail.status = "skipped";
+          detail.reason = "INVALID_ROW";
+          skipped++;
+          details.push(detail);
+          continue;
+        }
+
         // Revalidate required fields.
-        if (!tx.date || !/^\d{4}-\d{2}-\d{2}$/.test(tx.date)) {
+        const date = typeof tx.date === "string" ? tx.date.trim() : "";
+        if (!isValidDateOnly(date)) {
           detail.status = "skipped";
           detail.reason = "INVALID_DATE";
           skipped++;
@@ -361,7 +436,8 @@ export const confirmImport = async (req, res, next) => {
           continue;
         }
 
-        if (tx.amountPaise === null || tx.amountPaise === undefined || tx.amountPaise <= 0) {
+        const amountPaise = parsePositiveSafeInteger(tx.amountPaise);
+        if (amountPaise === null) {
           detail.status = "skipped";
           detail.reason = "INVALID_AMOUNT";
           skipped++;
@@ -377,7 +453,8 @@ export const confirmImport = async (req, res, next) => {
           continue;
         }
 
-        if (!tx.description || typeof tx.description !== "string") {
+        const description = typeof tx.description === "string" ? tx.description.trim() : "";
+        if (!description) {
           detail.status = "skipped";
           detail.reason = "MISSING_DESCRIPTION";
           skipped++;
@@ -385,9 +462,68 @@ export const confirmImport = async (req, res, next) => {
           continue;
         }
 
-        const amountPaise = Number(tx.amountPaise);
-        const normDesc = normalizeDescription(tx.description);
-        const key = `${tx.date}|${amountPaise}|${tx.type}`;
+        if (description.length > MAX_TEXT_LENGTH) {
+          detail.status = "skipped";
+          detail.reason = "INVALID_DESCRIPTION";
+          skipped++;
+          details.push(detail);
+          continue;
+        }
+
+        let categoryId = null;
+        if (tx.categoryId !== undefined && tx.categoryId !== null && tx.categoryId !== "") {
+          categoryId = parsePositiveSafeInteger(tx.categoryId);
+          if (categoryId === null || categoryTypeById.get(categoryId) !== tx.type) {
+            detail.status = "skipped";
+            detail.reason = "INVALID_CATEGORY";
+            skipped++;
+            details.push(detail);
+            continue;
+          }
+        }
+
+        let paymentMethod = null;
+        if (
+          tx.paymentMethod !== undefined &&
+          tx.paymentMethod !== null &&
+          tx.paymentMethod !== ""
+        ) {
+          const normalizedMethod =
+            typeof tx.paymentMethod === "string"
+              ? tx.paymentMethod.trim().toLowerCase()
+              : "";
+          if (!ALLOWED_PAYMENT_METHODS.has(normalizedMethod)) {
+            detail.status = "skipped";
+            detail.reason = "INVALID_PAYMENT_METHOD";
+            skipped++;
+            details.push(detail);
+            continue;
+          }
+          paymentMethod = normalizedMethod;
+        }
+
+        const noteSource = tx.note || tx.bankReference || null;
+        let note = null;
+        if (noteSource !== null && noteSource !== undefined && noteSource !== "") {
+          if (typeof noteSource !== "string") {
+            detail.status = "skipped";
+            detail.reason = "INVALID_NOTE";
+            skipped++;
+            details.push(detail);
+            continue;
+          }
+          note = noteSource.trim() || null;
+          if (note !== null && note.length > MAX_TEXT_LENGTH) {
+            detail.status = "skipped";
+            detail.reason = "INVALID_NOTE";
+            skipped++;
+            details.push(detail);
+            continue;
+          }
+        }
+
+        const normDesc = normalizeDescription(description);
+        const key = `${date}|${amountPaise}|${tx.type}`;
 
         // Check duplicates within this confirmation batch.
         const batchDescSet = batchSeen.get(key);
@@ -426,12 +562,6 @@ export const confirmImport = async (req, res, next) => {
         }
 
         // Insert the transaction.
-        const categoryId = tx.categoryId && Number.isSafeInteger(Number(tx.categoryId))
-          ? Number(tx.categoryId)
-          : null;
-        const paymentMethod = tx.paymentMethod || null;
-        const note = tx.note || tx.bankReference || null;
-
         try {
           const [result] = await connection.execute(
             `
@@ -439,7 +569,7 @@ export const confirmImport = async (req, res, next) => {
                 user_id, category_id, type, amount_paise, transaction_date, description, payment_method, note
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             `,
-            [userId, categoryId, tx.type, String(amountPaise), tx.date, tx.description.trim(), paymentMethod, note]
+            [userId, categoryId, tx.type, String(amountPaise), date, description, paymentMethod, note]
           );
 
           // Track in batchSeen to prevent duplicates within this batch.

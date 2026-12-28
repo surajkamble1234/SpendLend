@@ -31,7 +31,23 @@ export const errorHandler = (err, req, res, next) => {
     return res.status(409).json({ message: "Duplicate record conflict" });
   }
 
-  const status = err.statusCode || 500;
+  if (err && err.message === "CORS origin not allowed") {
+    return res.status(403).json({ message: "Origin not allowed" });
+  }
+
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ message: "Request body is too large" });
+  }
+
+  if (err instanceof SyntaxError && Number(err.status) === 400 && "body" in err) {
+    return res.status(400).json({ message: "Invalid JSON body" });
+  }
+
+  const candidateStatus = Number(err && (err.statusCode || err.status));
+  const status =
+    Number.isInteger(candidateStatus) && candidateStatus >= 400 && candidateStatus <= 599
+      ? candidateStatus
+      : 500;
   const message = status === 500 ? "Internal server error" : err.message;
   const payload = { message };
   if (err && err.code && status !== 500) {

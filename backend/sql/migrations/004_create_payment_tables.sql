@@ -27,6 +27,5 @@ CREATE TABLE `payments` (
   CONSTRAINT `fk_payments_created_by`
     FOREIGN KEY (`created_by_user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT,
   CONSTRAINT `chk_payments_amount_positive` CHECK ((`amount_paise` > 0)),
-  CONSTRAINT `chk_payments_amount_safe` CHECK ((`amount_paise` <= 9007199254740991)),
-  CONSTRAINT `chk_payments_distinct_parties` CHECK ((`payer_user_id` <> `receiver_user_id`))
+  CONSTRAINT `chk_payments_amount_safe` CHECK ((`amount_paise` <= 9007199254740991))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

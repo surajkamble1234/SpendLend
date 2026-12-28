@@ -12,6 +12,7 @@ import {
   formatCurrencyFromRupees,
   getDecimalRupeeTone,
 } from "../../utils/money.js";
+import { getMonthlyBreakdownRows } from "../../utils/monthlyBreakdown.js";
 
 const ReportsPage = () => {
   const token = getToken();
@@ -85,7 +86,7 @@ const ReportsPage = () => {
             ? await getAllGroupsExpenseSummary()
             : section === "group-expenses"
               ? await getGroupExpenseReport(groupId)
-              : await getPersonalFinanceReport(month);
+              : await getPersonalFinanceReport({ month });
 
         if (!active) {
           return;
@@ -151,6 +152,10 @@ const ReportsPage = () => {
   );
 
 
+
+  const monthlyBreakdownRows = getMonthlyBreakdownRows(
+    reports.personalFinanceReport
+  );
 
   // Render based on selected section
   switch (section) {
@@ -298,8 +303,8 @@ const ReportsPage = () => {
               </section>
 
               <h5>Monthly Breakdown</h5>
-              {(reports.personalFinanceReport.monthly_breakdown || []).length === 0 ? (
-                <p className="panel-note">Monthly breakdown is not available.</p>
+              {monthlyBreakdownRows.length === 0 ? (
+                <p className="panel-note">No monthly activity for this period.</p>
               ) : (
                 <div className="table-responsive">
                   <table className="expenses-table">
@@ -312,16 +317,14 @@ const ReportsPage = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {reports.personalFinanceReport.monthly_breakdown.map(
-                        (monthData) => (
-                          <tr key={monthData.month}>
-                            <td>{monthData.month}</td>
-                            <td>{fmt(monthData.income)}</td>
-                            <td>{fmt(monthData.expense)}</td>
-                            <td>{fmt(monthData.net)}</td>
-                          </tr>
-                        )
-                      )}
+                      {monthlyBreakdownRows.map((monthData) => (
+                        <tr key={monthData.monthKey}>
+                          <td>{monthData.month}</td>
+                          <td>{fmt(monthData.income)}</td>
+                          <td>{fmt(monthData.expense)}</td>
+                          <td>{fmt(monthData.net)}</td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>

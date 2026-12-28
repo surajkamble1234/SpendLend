@@ -14,6 +14,10 @@ import {
   formatCurrencyFromRupees,
   getDecimalRupeeTone,
 } from "../../utils/money.js";
+import {
+  buildBalanceNameMap,
+  getBalanceDisplayName,
+} from "../../utils/balanceDisplay.js";
 import Card from "../ui/Card.jsx";
 import EmptyState from "../ui/EmptyState.jsx";
 
@@ -314,6 +318,7 @@ const LendingBorrowingPage = ({ onNavigate, onAuthExpired }) => {
     }
 
     case "group-balances": {
+      const balanceNameById = buildBalanceNameMap(data.groupBalances?.balances);
       return (
         <Card title="Group Balances" source="Live data">
           <div className="d-flex justify-content-between align-items-center mb-3">
@@ -373,9 +378,13 @@ const LendingBorrowingPage = ({ onNavigate, onAuthExpired }) => {
                     <ul className="settlement-list">
                       {data.groupBalances.settlements.map((s) => (
                         <li key={`${s.fromUserId}-${s.toUserId}`} className="settlement-item">
-                          <span className="settlement-from">{s.fromUserId}</span>
+                          <span className="settlement-from">
+                            {getBalanceDisplayName(balanceNameById, s.fromUserId)}
+                          </span>
                           <span className="settlement-arrow">→</span>
-                          <span className="settlement-to">{s.toUserId}</span>
+                          <span className="settlement-to">
+                            {getBalanceDisplayName(balanceNameById, s.toUserId)}
+                          </span>
                           <span className="settlement-amount">{fmt(s.amount)}</span>
                         </li>
                       ))}

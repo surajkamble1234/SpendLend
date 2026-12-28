@@ -41,6 +41,34 @@ const formatPaise = (paise) => {
 
 const formatPaiseDisplay = formatPaise;
 
+const normalizeDateOnly = (value) => {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    const year = value.getFullYear();
+    const month = value.getMonth() + 1;
+    const day = value.getDate();
+    return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(value.trim());
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return `${match[1]}-${match[2]}-${match[3]}`;
+};
+
 export const getGroupExpenseReport = async (req, res, next, deps = {}) => {
   try {
     const groupId = parsePositiveInteger(req.params.id);
@@ -224,7 +252,9 @@ export const getPersonalFinanceReport = async (req, res, next) => {
 
     try {
       let txSql = `
-        SELECT pt.id, pt.type, pt.amount_paise, pt.transaction_date, pt.description, pt.payment_method,
+        SELECT pt.id, pt.type, pt.amount_paise,
+          DATE_FORMAT(pt.transaction_date, '%Y-%m-%d') AS transaction_date,
+          pt.description, pt.payment_method,
           pc.name AS category_name, pc.type AS category_type
         FROM personal_transactions AS pt
         LEFT JOIN personal_categories AS pc ON pc.id = pt.category_id AND pc.user_id = pt.user_id
@@ -261,25 +291,52 @@ export const getPersonalFinanceReport = async (req, res, next) => {
       let totalExpense = 0n;
 
       const txMap = {};
+      const monthTotals = new Map();
+      if (monthFilter) {
+        monthTotals.set(monthFilter.month, { income: 0n, expense: 0n });
+      }
+
       for (const row of txRows) {
         const amount = toPaiseBigInt(row.amount_paise);
+        const dateKey = normalizeDateOnly(row.transaction_date);
         if (row.type === "income") {
           totalIncome += amount;
         } else {
           totalExpense += amount;
         }
-        const key = row.transaction_date;
+
+        if (dateKey) {
+          const monthKey = dateKey.slice(0, 7);
+          const bucket = monthTotals.get(monthKey) || { income: 0n, expense: 0n };
+          if (row.type === "income") {
+            bucket.income += amount;
+          } else {
+            bucket.expense += amount;
+          }
+          monthTotals.set(monthKey, bucket);
+        }
+
+        const key = dateKey || String(row.transaction_date ?? "");
         if (!txMap[key]) txMap[key] = [];
         txMap[key].push({
           id: row.id,
           type: row.type,
           amount: formatPaiseDisplay(amount),
-          transaction_date: row.transaction_date,
+          transaction_date: dateKey || row.transaction_date,
           description: row.description || "",
           payment_method: row.payment_method || "",
           category: row.category_name || "Uncategorized",
         });
       }
+
+      const monthly_breakdown = Array.from(monthTotals.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([month, totals]) => ({
+          month,
+          income: formatPaise(totals.income),
+          expense: formatPaise(totals.expense),
+          net: formatPaise(totals.income - totals.expense),
+        }));
 
       // Category breakdown
       const categories = [];
@@ -306,6 +363,7 @@ export const getPersonalFinanceReport = async (req, res, next) => {
         user_id: userId,
         generated_at: new Date().toISOString(),
         summary,
+        monthly_breakdown,
         transactions: Object.keys(txMap).map((key) => ({
           date: key,
           transactions: txMap[key],

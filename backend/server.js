@@ -1,9 +1,8 @@
 ﻿import dotenv from "dotenv";
-console.log('DEBUG: server.js loaded');
 import express from "express";
 import cors from "cors";
 
-import "./config/db.js";
+import { checkDatabaseConnection } from "./config/db.js";
 import userRoutes from "./routes/userRoutes.js";
 import groupRoutes from "./routes/groupRoutes.js";
 import personalRoutes from "./routes/personalRoutes.js";
@@ -11,19 +10,33 @@ import personalImportRoutes from "./routes/personalImportRoutes.js";
 import reportsRoutes from "./routes/reportsRoutes.js";
 import { notFoundHandler, errorHandler } from "./middlewares/errorHandler.js";
 import { validateEnv } from "./config/env.js";
+import { parseTrustProxyHops } from "./config/proxy.js";
+import { createSecurityHeaders } from "./middlewares/securityHeadersMiddleware.js";
+import { apiRateLimiter } from "./middlewares/rateLimitMiddleware.js";
 
 dotenv.config();
 
 const missingEnv = validateEnv();
 if (missingEnv.length > 0) {
   console.error(`Missing required environment variables: ${missingEnv.join(", ")}`);
+  process.exit(1);
 }
 
 const app = express();
+app.disable("x-powered-by");
+
+const trustProxyHops = parseTrustProxyHops(process.env.TRUST_PROXY);
+if (trustProxyHops === null) {
+  console.error("Invalid TRUST_PROXY: use 0-10 trusted reverse-proxy hops (for example 1 on Render)");
+  process.exit(1);
+}
+if (trustProxyHops > 0) {
+  app.set("trust proxy", trustProxyHops);
+}
 
 const configuredOrigins = (process.env.FRONTEND_ORIGIN || "")
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -49,8 +62,10 @@ const corsOptions =
         allowedHeaders: ["Content-Type", "Authorization"],
       };
 
+app.use(createSecurityHeaders({ isProduction }));
 app.use(cors(corsOptions));
-app.use(express.json());
+app.use("/api", apiRateLimiter);
+app.use(express.json({ limit: "1mb" }));
 
 app.get("/api/health", (req, res) => {
   res.status(200).json({ status: "ok" });
@@ -66,6 +81,8 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 const PORT = process.env.PORT || process.env.port || 5000;
+
+void checkDatabaseConnection();
 
 app.listen(PORT, () => {
   console.log(`SpendLend Server is running on port ${PORT}`);

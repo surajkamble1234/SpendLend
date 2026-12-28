@@ -14,6 +14,7 @@ import {
 } from "../api/personalFinanceApi.js";
 import { API_BASE_URL } from "../api/config.js";
 import { clearAuth, getToken } from "../utils/authStorage.js";
+import { isSupportedImportFile } from "../utils/importFileValidation.js";
 import Card from "./ui/Card.jsx";
 import EmptyState from "./ui/EmptyState.jsx";
 
@@ -816,19 +817,7 @@ setEditingCategoryName("");
       return;
     }
 
-    // File type validation - accept CSV and PDF
-    const allowedTypes = [
-      "text/csv",
-      "application/csv",
-      "text/plain",
-      "application/pdf",
-    ];
-    const fileExt = file.name ? file.name.substring(file.name.lastIndexOf(".")) : "";
-    const fileMime = file.type ? file.type : "";
-    const isValidType = allowedTypes.includes(fileMime);
-    const isValidExt = [".csv", ".pdf"].includes(fileExt.toLowerCase());
-
-    if (!isValidType || !isValidExt) {
+    if (!isSupportedImportFile(file)) {
       setImportError("Only .csv and .pdf files are accepted.");
       importRef.current = false;
       setImportLoading(false);

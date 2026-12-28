@@ -22,7 +22,7 @@ const PINNED_BASELINE_001_003_CHECKSUMS = Object.freeze({
 });
 const BASELINE_001_003_EXPECTED_TABLES = Object.freeze(["expense_splits", "expenses", "group_members", "spend_groups", "users"]);
 const TARGETED_MIGRATION_CHECKSUMS = Object.freeze({
-  "004_create_payment_tables.sql": "441b78f10f42db03fbd53669e7bd74ed7549f0e8aa6b217f2498b78846d5d2f7",
+  "004_create_payment_tables.sql": "eed09f4d28832d5d6f0a09f2b3f93967c4f5831382be83667730e3b7e8f9c062",
   "005_create_personal_finance_tables.sql": "8841ff0f549de68bd42e42fe73767bdab7ab4efda910739cfa1cf9180057fdcd",
 });
 
@@ -52,6 +52,57 @@ CREATE TABLE \`${MIGRATIONS_TABLE}\` (
   PRIMARY KEY (id),
   UNIQUE KEY uniq_schema_migrations_filename (filename)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`;
+
+function isPlainObject(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+export function validateMigrationManifest(manifest, filename) {
+  const issues = [];
+  if (!isPlainObject(manifest)) {
+    issues.push(`Schema manifest for ${filename} is missing or malformed (expected an object).`);
+    return issues;
+  }
+  if (!isPlainObject(manifest.tables) || Object.keys(manifest.tables).length === 0) {
+    issues.push(`Schema manifest for ${filename} is malformed (missing non-empty tables definition).`);
+    return issues;
+  }
+  for (const [tableName, tableDef] of Object.entries(manifest.tables)) {
+    if (!tableName || !isPlainObject(tableDef)) {
+      issues.push(`Schema manifest for ${filename} is malformed (invalid table definition for '${tableName}').`);
+      continue;
+    }
+    if (!isPlainObject(tableDef.columns) || Object.keys(tableDef.columns).length === 0) {
+      issues.push(`Schema manifest for ${filename} is malformed (table '${tableName}' missing columns definition).`);
+    }
+    if (!isPlainObject(tableDef.indexes)) {
+      issues.push(`Schema manifest for ${filename} is malformed (table '${tableName}' missing indexes definition).`);
+    }
+    if (!Array.isArray(tableDef.foreignKeys)) {
+      issues.push(`Schema manifest for ${filename} is malformed (table '${tableName}' missing foreignKeys definition).`);
+    }
+    if (!Array.isArray(tableDef.checks)) {
+      issues.push(`Schema manifest for ${filename} is malformed (table '${tableName}' missing checks definition).`);
+    }
+  }
+  return issues;
+}
+
+function collectManifestPreflightIssues(discovered) {
+  const issues = [];
+  for (const migration of discovered) {
+    const filename = migration.filename;
+    if (!Object.prototype.hasOwnProperty.call(EXPECTED_SCHEMA_BY_FILE, filename)) {
+      issues.push({ type: "missing_schema_manifest", filename, message: `Missing schema manifest for discovered migration ${filename}. Add an expected schema manifest before execution.` });
+      continue;
+    }
+    const manifest = EXPECTED_SCHEMA_BY_FILE[filename];
+    for (const msg of validateMigrationManifest(manifest, filename)) {
+      issues.push({ type: "invalid_schema_manifest", filename, message: msg });
+    }
+  }
+  return issues;
+}
 
 const EXPECTED_SCHEMA_BY_FILE = {
   "001_create_users_table.sql": {
@@ -211,7 +262,6 @@ const EXPECTED_SCHEMA_BY_FILE = {
         checks: [
           { name: "chk_payments_amount_positive", clauseContains: "`amount_paise` > 0" },
           { name: "chk_payments_amount_safe", clauseContains: "`amount_paise` <= 9007199254740991" },
-          { name: "chk_payments_distinct_parties", clauseContains: "`payer_user_id` <> `receiver_user_id`" },
         ],
       },
     },
@@ -406,16 +456,82 @@ async function getForeignKeys(conn, dbName, tableName) {
   return [...grouped.values()];
 }
 
-async function getChecks(conn, dbName, tableName) {
-  const [rows] = await conn.execute(
+async function getChecks(conn, dbName, tableName, expectedChecks = []) {
+  const normalize = (value) => String(value ?? "");
+  const toCheck = (r) => ({
+    name: r.CONSTRAINT_NAME ?? r.constraint_name,
+    clause: String(r.CHECK_CLAUSE ?? r.check_clause ?? ""),
+  });
+
+  // MySQL-compatible path: table_constraints carries table/type metadata, check_constraints carries clause.
+  const [joinRows] = await conn.execute(
     `SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE
      FROM information_schema.table_constraints tc
      JOIN information_schema.check_constraints cc
        ON tc.constraint_schema = cc.constraint_schema AND tc.constraint_name = cc.constraint_name
-     WHERE tc.table_schema = ? AND tc.table_name = ? AND tc.constraint_type = 'CHECK'`,
+     WHERE tc.table_schema = ? AND tc.table_name = ? AND UPPER(tc.constraint_type) = 'CHECK'`,
     [dbName, tableName]
   );
-  return rows.map((r) => ({ name: r.CONSTRAINT_NAME, clause: String(r.CHECK_CLAUSE || "") }));
+  if (joinRows.length > 0) {
+    return { checks: joinRows.map(toCheck), ownershipKnown: true };
+  }
+
+  // TiDB-compatible fallback (best effort): some engines expose TABLE_NAME on CHECK_CONSTRAINTS.
+  // MySQL 8.0 does not, so this query is tried first and safely falls back on error.
+  try {
+    const [rows] = await conn.execute(
+      `SELECT CONSTRAINT_NAME, CHECK_CLAUSE
+       FROM information_schema.check_constraints
+       WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?`,
+      [dbName, tableName]
+    );
+    if (rows.length > 0) {
+      return { checks: rows.map(toCheck), ownershipKnown: true };
+    }
+  } catch {
+    // CHECK_CONSTRAINTS.TABLE_NAME unavailable; fall through to schema-wide lookup.
+  }
+
+  // Schema-wide CHECK_CONSTRAINTS lookup uses only columns available on MySQL 8.0/TiDB.
+  const [ccRows] = await conn.execute(
+    `SELECT CONSTRAINT_NAME, CHECK_CLAUSE
+     FROM information_schema.check_constraints
+     WHERE CONSTRAINT_SCHEMA = ?`,
+    [dbName]
+  );
+  const clauseByName = new Map(
+    ccRows.map((r) => [normalize(r.CONSTRAINT_NAME ?? r.constraint_name).toLowerCase(), toCheck(r)])
+  );
+
+  // Table ownership is authoritative when table_constraints exposes CHECK rows for this table.
+  const [tcRows] = await conn.execute(
+    `SELECT CONSTRAINT_NAME
+     FROM information_schema.table_constraints
+     WHERE table_schema = ? AND table_name = ? AND UPPER(constraint_type) = 'CHECK'`,
+    [dbName, tableName]
+  );
+  if (tcRows.length > 0) {
+    return {
+      checks: tcRows.map((r) => {
+        const name = r.CONSTRAINT_NAME ?? r.constraint_name;
+        const key = normalize(name).toLowerCase();
+        const found = clauseByName.get(key);
+        return found ? { name: found.name, clause: found.clause } : { name, clause: "" };
+      }),
+      ownershipKnown: true,
+    };
+  }
+
+  // TiDB metadata shape fallback: TABLE_CONSTRAINTS may omit CHECK rows, so ownership cannot be
+  // established from information_schema alone. Verify only expected CHECK names/clauses and do not
+  // attribute unrelated schema CHECK constraints to this table.
+  const checks = [];
+  for (const spec of expectedChecks || []) {
+    const key = normalize(spec.name).toLowerCase();
+    const found = clauseByName.get(key);
+    if (found) checks.push({ name: found.name, clause: found.clause });
+  }
+  return { checks, ownershipKnown: false };
 }
 
 async function getTableEngine(conn, dbName, tableName) {
@@ -430,6 +546,20 @@ function normDefault(v) {
 }
 function includesToken(actual, expected) {
   return String(actual || "").toLowerCase().includes(String(expected || "").toLowerCase());
+}
+
+function sanitizeDiagnosticText(value, maxLen = 500) {
+  let text = String(value ?? "");
+  // Redact common credential/connection-string patterns before truncation.
+  text = text
+    .replace(/(mysql:\/\/)([^@\s:/]+):([^@\s]+)@/gi, "$1[REDACTED]:[REDACTED]@")
+    .replace(/\b(password|passwd|pwd|db_password|database_password)\s*=\s*([^\s,;]+)/gi, "$1=[REDACTED]")
+    .replace(/\b(DB_PASSWORD|MYSQL_PWD)\s*[:=]\s*[^\s,;]+/g, "$1=[REDACTED]");
+  // Remove control chars except tab/newline/carriage return, then normalize whitespace.
+  text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ");
+  text = text.replace(/\s+/g, " ").trim();
+  if (text.length > maxLen) return `${text.slice(0, maxLen)}...`;
+  return text;
 }
 
 async function verifyTableSchema(conn, dbName, tableName, expected) {
@@ -494,7 +624,7 @@ async function verifyTableSchema(conn, dbName, tableName, expected) {
     if (!(expected.foreignKeys || []).some((fk) => fk.name === name)) issues.push(`Table ${tableName} has unexpected foreign key '${name}'`);
   }
 
-  const checks = await getChecks(conn, dbName, tableName);
+  const { checks, ownershipKnown } = await getChecks(conn, dbName, tableName, expected.checks || []);
   const checkMap = new Map(checks.map((c) => [c.name, c]));
   for (const spec of expected.checks || []) {
     const actual = checkMap.get(spec.name);
@@ -502,15 +632,18 @@ async function verifyTableSchema(conn, dbName, tableName, expected) {
     const clause = actual.clause.replace(/\s+/g, " ").toLowerCase();
     if (!clause.includes(String(spec.clauseContains).replace(/\s+/g, " ").toLowerCase())) issues.push(`Table ${tableName} CHECK ${spec.name} clause mismatch`);
   }
-  for (const name of checkMap.keys()) {
-    if (!(expected.checks || []).some((c) => c.name === name)) issues.push(`Table ${tableName} has unexpected CHECK '${name}'`);
+  if (ownershipKnown) {
+    for (const name of checkMap.keys()) {
+      if (!(expected.checks || []).some((c) => c.name === name)) issues.push(`Table ${tableName} has unexpected CHECK '${name}'`);
+    }
   }
   return issues;
 }
 
 export async function verifyMigrationSchema(conn, dbName, migration) {
   const expected = EXPECTED_SCHEMA_BY_FILE[migration.filename];
-  if (!expected) throw new Error(`No schema manifest defined for ${migration.filename}`);
+  const manifestIssues = validateMigrationManifest(expected, migration.filename);
+  if (manifestIssues.length > 0) throw new Error(`Schema manifest invalid for ${migration.filename}: ${manifestIssues.join("; ")}`);
   const issues = [];
   for (const [tableName, spec] of Object.entries(expected.tables)) {
     issues.push(...await verifyTableSchema(conn, dbName, tableName, spec));
@@ -521,6 +654,61 @@ export async function verifyMigrationSchema(conn, dbName, migration) {
 async function getTrackingRows(conn) {
   const [rows] = await conn.execute(`SELECT id, filename, checksum, status, started_at, applied_at, finished_at, execution_time_ms, error_message FROM \`${MIGRATIONS_TABLE}\` ORDER BY id ASC`);
   return rows;
+}
+
+async function collectBlockingMigrationDiagnostics(conn, dbName, appliedRows) {
+  const diagnostics = [];
+  if (!Array.isArray(appliedRows) || appliedRows.length === 0) return diagnostics;
+  const seen = new Set();
+  for (const row of appliedRows) {
+    const status = normalizeStatus(row.status);
+    if (!["started", "failed"].includes(status)) continue;
+    const filename = String(row.filename || "");
+    if (!filename || seen.has(`${status}:${filename}`)) continue;
+    seen.add(`${status}:${filename}`);
+    const manifest = EXPECTED_SCHEMA_BY_FILE[filename];
+    const manifestIssues = validateMigrationManifest(manifest, filename);
+    if (manifestIssues.length > 0) {
+      diagnostics.push({
+        type: "schema_diagnostic_unavailable",
+        filename,
+        message: `Schema diagnostics unavailable for ${filename}: ${sanitizeDiagnosticText(manifestIssues.join("; "), 300)}`,
+      });
+      continue;
+    }
+    try {
+      const driftMessages = [];
+      let presentTableCount = 0;
+      for (const [tableName, spec] of Object.entries(manifest.tables)) {
+        if (await tableExists(conn, dbName, tableName)) presentTableCount += 1;
+        const tableIssues = await verifyTableSchema(conn, dbName, tableName, spec);
+        for (const msg of tableIssues) driftMessages.push(msg);
+      }
+      if (driftMessages.length === 0) {
+        diagnostics.push({
+          type: "failed_migration_schema_state",
+          filename,
+          message: `Schema diagnostic for ${filename} (${status}): expected manifest objects are present; no manifest drift detected. Manual recovery is still required because tracking status is not applied.`,
+        });
+      } else {
+        const summary = presentTableCount === 0
+          ? "no expected tables found"
+          : `partial schema present (${presentTableCount}/${Object.keys(manifest.tables).length} expected table(s) found)`;
+        diagnostics.push({
+          type: "partial_schema_drift",
+          filename,
+          message: `Schema drift detected for ${filename} (${status}, ${summary}): ${sanitizeDiagnosticText(driftMessages.join("; "), 900)}. Manual recovery required; do not rerun automatically.`,
+        });
+      }
+    } catch (err) {
+      diagnostics.push({
+        type: "schema_diagnostic_unavailable",
+        filename,
+        message: `Schema diagnostics unavailable for ${filename} (${status}): ${sanitizeDiagnosticText(err && err.message ? err.message : String(err), 300)}`,
+      });
+    }
+  }
+  return diagnostics;
 }
 
 async function validateTrackingTable(conn, dbName) {
@@ -558,7 +746,11 @@ export async function inspectState(conn, dbName, rootDir) {
   }
 
   const { plan, issues: planIssues, pending, applied, blocked } = planMigrations(discovered, appliedRows);
-  const issues = [...trackingIssues, ...planIssues];
+  const manifestIssues = collectManifestPreflightIssues(discovered);
+  const diagnostics = (trackingExists && trackingIssues.length === 0)
+    ? await collectBlockingMigrationDiagnostics(conn, dbName, appliedRows)
+    : [];
+  const issues = [...trackingIssues, ...planIssues, ...manifestIssues, ...diagnostics];
 
   const unexpectedTables = allTables.filter((t) => !TRACKING_TABLE_ALLOWED.has(t));
   let dbState = "unknown";
@@ -577,7 +769,7 @@ export async function inspectState(conn, dbName, rootDir) {
     const expectedTables = new Set();
     for (const mig of discovered) {
       const manifest = EXPECTED_SCHEMA_BY_FILE[mig.filename];
-      if (manifest) Object.keys(manifest.tables).forEach((t) => expectedTables.add(t));
+      if (isPlainObject(manifest) && isPlainObject(manifest.tables)) Object.keys(manifest.tables).forEach((t) => expectedTables.add(t));
     }
     for (const t of unexpectedTables) {
       if (!expectedTables.has(t)) issues.push({ type: "unexpected_table", filename: null, message: `Unexpected user table '${t}' exists. Automatic apply is blocked.` });
@@ -600,6 +792,17 @@ function printPlan(state, modeLabel) {
   console.log(`Pending (${state.pending.length}):`);
   for (const m of state.pending) console.log(`  - ${m.filename}`);
   if (state.pending.length === 0) console.log("  (none)");
+  const blockingRows = Array.isArray(state.appliedRows)
+    ? state.appliedRows.filter((r) => ["started", "failed"].includes(normalizeStatus(r.status)))
+    : [];
+  if (blockingRows.length > 0) {
+    console.log("Blocking migration records (manual recovery required; no automatic rerun/reset):");
+    for (const r of blockingRows) {
+      const err = sanitizeDiagnosticText(r.error_message || "", 300);
+      const when = r.finished_at || r.started_at || r.applied_at || null;
+      console.log(`  - ${r.filename} status=${r.status}${when ? ` at=${when}` : ""}${r.execution_time_ms != null ? ` execution_time_ms=${r.execution_time_ms}` : ""}${err ? ` error=${err}` : ""}`);
+    }
+  }
   if (state.issues.length > 0) { console.log("Issues:"); for (const i of state.issues) console.log(`  - ${i.message}`); } else { console.log("Issues: none"); }
   if (state.allTables.length > 0) console.log(`Existing user tables: ${state.allTables.join(", ")}`);
   else console.log("Existing user tables: (none)");
@@ -637,6 +840,12 @@ function assertTargetedApplyConfirmation(confirmDbName, expectedDbName) {
   const confirm = String(confirmDbName || "").trim();
   if (!confirm) throw new Error("Targeted apply blocked: explicit database name confirmation is required (--confirm <db_name>).");
   if (confirm !== String(expectedDbName || "")) throw new Error(`Targeted apply blocked: confirmation database name '${confirm}' does not match connected/configured database '${expectedDbName}'.`);
+}
+
+function assertApplyConfirmation(confirmDbName, expectedDbName) {
+  const confirm = String(confirmDbName || "").trim();
+  if (!confirm) throw new Error("Apply blocked: explicit database name confirmation is required (--confirm <db_name>).");
+  if (confirm !== String(expectedDbName || "")) throw new Error(`Apply blocked: confirmation database name '${confirm}' does not match connected/configured database '${expectedDbName}'.`);
 }
 
 export function normalizeTargetedApplyRequest(only) {
@@ -701,6 +910,8 @@ async function loadMigrationBytesByName(dir, filename) {
 async function collectBaselineEligibility(conn, dbName, rootDir, { recoverEmptyTracking = false } = {}) {
   const dir = migrationsDir(rootDir);
   const discovered = await discoverMigrationFiles(dir);
+  const manifestIssues = collectManifestPreflightIssues(discovered);
+  if (manifestIssues.length > 0) throw new Error(`Baseline blocked: ${manifestIssues.map((i) => i.message).join(" | ")}`);
   const discoveredByName = new Map(discovered.map((m) => [m.filename, m]));
   const missingFiles = BASELINE_001_003_FILENAMES.filter((n) => !discoveredByName.has(n));
   if (missingFiles.length > 0) throw new Error(`Baseline blocked: required baseline migration file(s) missing from disk: ${missingFiles.join(", ")}`);
@@ -764,13 +975,24 @@ async function markMigrationFailed(conn, id, executionTimeMs, message) {
   await conn.execute(`UPDATE \`${MIGRATIONS_TABLE}\` SET status='failed', finished_at=CURRENT_TIMESTAMP, execution_time_ms=?, error_message=? WHERE id=?`, [executionTimeMs, safeMessage, id]);
 }
 
+function isFreshBootstrapIncompleteRecoveryState(state) {
+  return state.dbState === "tracked-empty"
+    && state.trackingExists === true
+    && Array.isArray(state.trackingIssues) && state.trackingIssues.length === 0
+    && Array.isArray(state.appliedRows) && state.appliedRows.length === 0
+    && Array.isArray(state.unexpectedTables) && state.unexpectedTables.length === 0
+    && Array.isArray(state.allTables) && state.allTables.length === 1 && state.allTables[0] === MIGRATIONS_TABLE
+    && Array.isArray(state.issues) && state.issues.length === 0;
+}
+
 function assertSafeToApply(state) {
   if (state.issues.length > 0) throw new Error(`Migration blocked: ${state.issues.map((i) => i.message).join(" | ")}`);
   if (state.dbState === "existing-untracked") throw new Error("Migration blocked: existing untracked database detected. Baseline adoption is out of scope. No changes were made.");
   if (state.dbState === "blocked-invalid-tracking") throw new Error("Migration blocked: schema_migrations structure is invalid. Manual recovery is required.");
   if (state.pending.length === 0) return { nothingToDo: true };
-  if (state.dbState !== "fresh") throw new Error("Migration blocked: this stage only allows automatic apply on a genuinely fresh database (no user tables). Existing/tracked non-fresh apply is not enabled.");
-  return { nothingToDo: false };
+  if (state.dbState === "fresh") return { nothingToDo: false, recoveryBootstrap: false };
+  if (isFreshBootstrapIncompleteRecoveryState(state)) return { nothingToDo: false, recoveryBootstrap: true };
+  throw new Error("Migration blocked: this stage only allows automatic apply on a genuinely fresh database (no user tables). Existing/tracked non-fresh apply is not enabled.");
 }
 
 export async function runBaseline({ rootDir, confirmDbName, recoverEmptyTracking = false, deps = {} }) {
@@ -974,7 +1196,7 @@ export async function runDryRun({ rootDir, deps = {} }) {
   }
 }
 
-export async function runApply({ rootDir, deps = {} }) {
+export async function runApply({ rootDir, confirmDbName, deps = {} }) {
   const {
     loadMigrationEnv: _loadMigrationEnv = loadMigrationEnv,
     createMigrationConnection: _createMigrationConnection = createMigrationConnection,
@@ -990,6 +1212,7 @@ export async function runApply({ rootDir, deps = {} }) {
   let originalError = null;
   try {
     const info = await _verifyConnection(conn, config.database);
+    assertApplyConfirmation(confirmDbName, info.dbName);
     lockName = _migrationLockName(info.dbName);
     console.log(`Database: ${info.dbName}`);
     console.log(`MySQL version: ${info.version}`);
@@ -1007,39 +1230,56 @@ export async function runApply({ rootDir, deps = {} }) {
       return { ok: true, applied: [], state, info };
     }
 
-    console.log("Fresh database confirmed (no user tables). Creating schema_migrations tracking table...");
-    await createMigrationsTableFreshOnly(conn);
-    console.log("Created schema_migrations with status tracking (started/applied/failed).");
+    if (safety.recoveryBootstrap) {
+      console.log("Fresh bootstrap recovery confirmed (canonical empty schema_migrations only; no app tables/rows). Continuing without recreating tracking table...");
+    } else {
+      console.log("Fresh database confirmed (no user tables). Creating schema_migrations tracking table...");
+      await createMigrationsTableFreshOnly(conn);
+      console.log("Created schema_migrations with status tracking (started/applied/failed).");
+    }
 
     const applied = [];
     for (const migration of state.pending) {
       const full = state.discovered.find((m) => m.filename === migration.filename);
-      const statements = loadMigrationStatements(full);
+      const fresh = await loadMigrationBytesByName(state.dir, migration.filename);
+      if (String(fresh.checksum).toLowerCase() !== String(full.checksum).toLowerCase()) {
+        throw new Error(`Migration blocked: checksum changed before apply for ${migration.filename}: discovered=${full.checksum} current=${fresh.checksum}. No SQL was executed and no tracking row was written for this migration.`);
+      }
+      const statements = loadMigrationStatements(fresh);
       console.log(`Recording ${migration.filename} as started...`);
-      const trackingId = await markMigrationStarted(conn, full.filename, full.checksum);
+      const trackingId = await markMigrationStarted(conn, full.filename, fresh.checksum);
       const start = nowMs();
       try {
         console.log(`Applying ${migration.filename} (${statements.length} statement(s))...`);
-        for (let i = 0; i < statements.length; i++) {
-          const preview = statements[i].replace(/\s+/g, " ").slice(0, 120);
-          console.log(`  executing statement ${i + 1}/${statements.length}: ${preview}${statements[i].length > 120 ? "..." : ""}`);
-          await conn.query(statements[i]);
+        let phase = "sql_execution";
+        try {
+          for (let i = 0; i < statements.length; i++) {
+            const preview = statements[i].replace(/\s+/g, " ").slice(0, 120);
+            console.log(`  executing statement ${i + 1}/${statements.length}: ${preview}${statements[i].length > 120 ? "..." : ""}`);
+            await conn.query(statements[i]);
+          }
+          phase = "schema_verification";
+          await verifyMigrationSchema(conn, info.dbName, full);
+        } catch (innerErr) {
+          innerErr.stage = phase;
+          throw innerErr;
         }
-        await verifyMigrationSchema(conn, info.dbName, full);
         const elapsed = Math.max(0, nowMs() - start);
         await markMigrationApplied(conn, trackingId, elapsed);
         console.log(`Applied ${migration.filename} (${elapsed} ms) and recorded as applied.`);
-        applied.push({ filename: full.filename, checksum: full.checksum, executionTimeMs: elapsed });
+        applied.push({ filename: full.filename, checksum: fresh.checksum, executionTimeMs: elapsed });
       } catch (err) {
         const elapsed = Math.max(0, nowMs() - start);
-        const message = err && err.message ? err.message : String(err);
+        const stage = err && err.stage ? err.stage : "migration";
+        const message = sanitizeDiagnosticText(err && err.message ? err.message : String(err), 800);
+        const stageLabel = stage === "schema_verification" ? "during post-migration schema verification" : (stage === "sql_execution" ? "during SQL execution" : "during migration");
         try {
-          await markMigrationFailed(conn, trackingId, elapsed, message);
+          await markMigrationFailed(conn, trackingId, elapsed, `[${stage}] ${message}`);
         } catch (markErr) {
-          const markMsg = markErr && markErr.message ? markErr.message : String(markErr);
-          throw new Error(`Migration failed in ${full.filename}: ${message}. Additionally failed to record failed status: ${markMsg}. Manual recovery is required. Migration was NOT marked as applied.`);
+          const markMsg = sanitizeDiagnosticText(markErr && markErr.message ? markErr.message : String(markErr), 300);
+          throw new Error(`Migration failed in ${full.filename} ${stageLabel}: ${message}. Additionally failed to record failed status: ${markMsg}. Manual recovery is required. Migration was NOT marked as applied.`);
         }
-        throw new Error(`Migration failed in ${full.filename}: ${message}. The migration was recorded as failed (not applied). DDL may be partially applied and cannot be rolled back automatically. Manual recovery is required before retrying; automatic rerun is blocked.`);
+        throw new Error(`Migration failed in ${full.filename} ${stageLabel}: ${message}. The migration was recorded as failed (not applied). DDL may be partially applied and cannot be rolled back automatically. Manual recovery is required before retrying; automatic rerun is blocked.`);
       }
     }
 
@@ -1113,25 +1353,34 @@ export async function runApplyTargeted({ rootDir, only, confirmDbName, deps = {}
     const start = nowMs();
     try {
       console.log(`Applying ${full.filename} (${statements.length} statement(s))...`);
-      for (let i = 0; i < statements.length; i++) {
-        const preview = statements[i].replace(/\s+/g, " ").slice(0, 120);
-        console.log(`  executing statement ${i + 1}/${statements.length}: ${preview}${statements[i].length > 120 ? "..." : ""}`);
-        await conn.query(statements[i]);
+      let phase = "sql_execution";
+      try {
+        for (let i = 0; i < statements.length; i++) {
+          const preview = statements[i].replace(/\s+/g, " ").slice(0, 120);
+          console.log(`  executing statement ${i + 1}/${statements.length}: ${preview}${statements[i].length > 120 ? "..." : ""}`);
+          await conn.query(statements[i]);
+        }
+        phase = "schema_verification";
+        await verifyMigrationSchema(conn, info.dbName, full);
+      } catch (innerErr) {
+        innerErr.stage = phase;
+        throw innerErr;
       }
-      await verifyMigrationSchema(conn, info.dbName, full);
       const elapsed = Math.max(0, nowMs() - start);
       await markMigrationApplied(conn, trackingId, elapsed);
       console.log(`Applied ${full.filename} (${elapsed} ms) and recorded as applied.`);
     } catch (err) {
       const elapsed = Math.max(0, nowMs() - start);
-      const message = err && err.message ? err.message : String(err);
+      const stage = err && err.stage ? err.stage : "migration";
+      const message = sanitizeDiagnosticText(err && err.message ? err.message : String(err), 800);
+      const stageLabel = stage === "schema_verification" ? "during post-migration schema verification" : (stage === "sql_execution" ? "during SQL execution" : "during migration");
       try {
-        await markMigrationFailed(conn, trackingId, elapsed, message);
+        await markMigrationFailed(conn, trackingId, elapsed, `[${stage}] ${message}`);
       } catch (markErr) {
-        const markMsg = markErr && markErr.message ? markErr.message : String(markErr);
-        throw new Error(`Targeted migration failed in ${full.filename}: ${message}. Additionally failed to record failed status: ${markMsg}. Manual recovery is required. Migration was NOT marked as applied.`);
+        const markMsg = sanitizeDiagnosticText(markErr && markErr.message ? markErr.message : String(markErr), 300);
+        throw new Error(`Targeted migration failed in ${full.filename} ${stageLabel}: ${message}. Additionally failed to record failed status: ${markMsg}. Manual recovery is required. Migration was NOT marked as applied.`);
       }
-      throw new Error(`Targeted migration failed in ${full.filename}: ${message}. The migration was recorded as failed (not applied). DDL may be partially applied and cannot be rolled back automatically. Manual recovery is required before retrying; automatic rerun is blocked.`);
+      throw new Error(`Targeted migration failed in ${full.filename} ${stageLabel}: ${message}. The migration was recorded as failed (not applied). DDL may be partially applied and cannot be rolled back automatically. Manual recovery is required before retrying; automatic rerun is blocked.`);
     }
 
     const finalRows = await getTrackingRows(conn);

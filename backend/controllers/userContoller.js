@@ -1,7 +1,7 @@
 ﻿import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 
-import { createUser, getUserdata, getUserById, updateUserProfile } from "../models/userModel.js";
+const loadUserModel = () => import("../models/userModel.js");
 
 const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -14,13 +14,23 @@ export const userRegister = async (req, res, next) => {
     if (!name || !email || !password) {
       return res.status(400).json({ message: "Name, email, and password are required" });
     }
+    if (name.length > 100) {
+      return res.status(400).json({ message: "Name must be at most 100 characters" });
+    }
+    if (email.length > 200) {
+      return res.status(400).json({ message: "Email must be at most 200 characters" });
+    }
     if (!isValidEmail(email)) {
       return res.status(400).json({ message: "A valid email is required" });
     }
     if (password.length < 6) {
       return res.status(400).json({ message: "Password must be at least 6 characters long" });
     }
+    if (Buffer.byteLength(password, "utf8") > 72) {
+      return res.status(400).json({ message: "Password must be at most 72 bytes long" });
+    }
 
+    const { createUser, getUserdata } = await loadUserModel();
     const existingUser = await getUserdata(email);
     if (existingUser) {
       return res.status(409).json({ message: "Email is already registered" });
@@ -48,6 +58,7 @@ export const userLogin = async (req, res, next) => {
       return res.status(400).json({ message: "Email and password are required" });
     }
 
+    const { getUserdata } = await loadUserModel();
     const user = await getUserdata(email);
     if (!user) {
       return res.status(401).json({ message: "Invalid email or password" });
@@ -66,7 +77,7 @@ export const userLogin = async (req, res, next) => {
     const token = jwt.sign(
       { id: user.id, email: user.email },
       secret,
-      { expiresIn: "1h" }
+      { expiresIn: "1h", algorithm: "HS256" }
     );
 
     return res.status(200).json({
@@ -81,6 +92,7 @@ export const userLogin = async (req, res, next) => {
 
 export const getProfile = async (req, res, next) => {
   try {
+    const { getUserById } = await loadUserModel();
     const user = await getUserById(req.user.id);
     if (!user) {
       return res.status(404).json({ message: "User not found" });
@@ -106,8 +118,12 @@ export const updateProfile = async (req, res, next, deps = {}) => {
       return res.status(400).json({ message: "A valid email is required" });
     }
 
-    const findByEmail = deps.getUserdata || getUserdata;
-    const updateById = deps.updateUserProfile || updateUserProfile;
+    const findByEmail =
+      deps.getUserdata ||
+      (async (...args) => (await loadUserModel()).getUserdata(...args));
+    const updateById =
+      deps.updateUserProfile ||
+      (async (...args) => (await loadUserModel()).updateUserProfile(...args));
 
     const existingUser = await findByEmail(email);
     if (existingUser && Number(existingUser.id) !== Number(req.user.id)) {

@@ -1,4 +1,4 @@
-{
+﻿{
     "name": "backend",
     "version": "1.0.0",
     "description": "",
@@ -10,7 +10,7 @@
         "node": "^20.19.0 || >=22.12.0"
     },
     "scripts": {
-        "test": "echo \"Error: no test specified\" && exit 1",
+        "test": "node --test tests/authMiddleware.test.js tests/errorHandler.test.js tests/migrationRunnerCheckConstraints.test.js tests/paymentMigrationSql.test.js tests/profileUpdate.test.js tests/reportsController.test.js tests/securityMiddleware.test.js tests/userAuthValidation.test.js",
         "start": "node server.js",
         "dev": "nodemon server.js",
         "db:migrate:status": "node scripts/migrate.js status",

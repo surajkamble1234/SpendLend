@@ -10,7 +10,8 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test src/api/reportsApi.test.js src/utils/balanceDisplay.test.js src/utils/importFileValidation.test.js src/utils/monthlyBreakdown.test.js"
   },
   "dependencies": {
     "react": "^19.3.1",

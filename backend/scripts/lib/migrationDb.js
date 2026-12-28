@@ -1,7 +1,21 @@
 ﻿import dotenv from "dotenv";
 import mysql from "mysql2/promise";
+import { buildDbSslConfig } from "../../config/dbSsl.js";
 
 const REQUIRED = ["DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME"];
+
+export function buildMigrationConnectionConfig(env = process.env) {
+  const ssl = buildDbSslConfig(env);
+
+  return {
+    host: env.DB_HOST,
+    user: env.DB_USER,
+    password: env.DB_PASSWORD,
+    database: env.DB_NAME,
+    port: env.DB_PORT ? Number(env.DB_PORT) : undefined,
+    ...(ssl ? { ssl } : {}),
+  };
+}
 
 export function loadMigrationEnv() {
   dotenv.config();
@@ -9,26 +23,22 @@ export function loadMigrationEnv() {
   if (missing.length > 0) {
     throw new Error(`Missing required environment variables: ${missing.join(", ")}`);
   }
-  return {
-    host: process.env.DB_HOST,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME,
-    port: process.env.DB_PORT ? Number(process.env.DB_PORT) : undefined,
-  };
+  return buildMigrationConnectionConfig(process.env);
 }
 
 export function redactConfig(config) {
   return { host: config.host, user: config.user, database: config.database, port: config.port || 3306 };
 }
 
-export async function createMigrationConnection(config) {
-  const conn = await mysql.createConnection({
+export async function createMigrationConnection(config, deps = {}) {
+  const createConnection = deps.createConnection || mysql.createConnection;
+  const conn = await createConnection({
     host: config.host,
     user: config.user,
     password: config.password,
     database: config.database,
     port: config.port,
+    ...(config.ssl ? { ssl: config.ssl } : {}),
     multipleStatements: false,
   });
   return conn;

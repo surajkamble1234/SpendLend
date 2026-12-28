@@ -1,36 +1,50 @@
 ﻿import mysql from "mysql2/promise";
 import dotenv from "dotenv";
 import { validateEnv } from "./env.js";
+import { buildDbSslConfig } from "./dbSsl.js";
 
 dotenv.config();
 
-const missingEnv = validateEnv();
-if (missingEnv.length > 0) {
-  console.error(`Missing required environment variables: ${missingEnv.join(", ")}`);
+export function buildPoolConfig(env = process.env) {
+  const ssl = buildDbSslConfig(env);
+
+  return {
+    host: env.DB_HOST,
+    port: env.DB_PORT ? Number(env.DB_PORT) : undefined,
+    user: env.DB_USER,
+    password: env.DB_PASSWORD,
+    database: env.DB_NAME,
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0,
+    ...(ssl ? { ssl } : {}),
+  };
 }
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST,
-  port: process.env.DB_PORT ? Number(process.env.DB_PORT) : undefined,
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME,
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0,
-  ...(String(process.env.DB_SSL || "").toLowerCase() === "true"
-    ? { ssl: { minVersion: "TLSv1.2", rejectUnauthorized: true } }
-    : {}),
-});
+export function createDatabasePool(env = process.env, deps = {}) {
+  const createPool = deps.createPool || mysql.createPool;
+  const logger = deps.logger || console;
+  const missingEnv = validateEnv(env);
 
-pool
-  .getConnection()
-  .then((connection) => {
-    console.log("Database connected");
+  if (missingEnv.length > 0) {
+    logger.error(`Missing required environment variables: ${missingEnv.join(", ")}`);
+  }
+
+  return createPool(buildPoolConfig(env));
+}
+
+const pool = createDatabasePool();
+
+export async function checkDatabaseConnection(dbPool = pool, logger = console) {
+  try {
+    const connection = await dbPool.getConnection();
+    logger.log("Database connected");
     connection.release();
-  })
-  .catch((err) => {
-    console.error("Database connection failed:", err.message);
-  });
+    return true;
+  } catch (err) {
+    logger.error("Database connection failed:", err.message);
+    return false;
+  }
+}
 
 export default pool;
