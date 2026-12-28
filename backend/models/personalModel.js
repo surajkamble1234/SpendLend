@@ -233,6 +233,34 @@ export const getTransactionById = async ({ userId, transactionId }, deps = {}) =
   return rows[0] ? mapTransaction(rows[0]) : null;
 };
 
+const DEFAULT_LIST_LIMIT = 20;
+const MAX_LIST_LIMIT = 100;
+const DEFAULT_RECENT_LIMIT = 5;
+
+const normalizeListLimit = (value) => {
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_LIST_LIMIT) {
+    return DEFAULT_LIST_LIMIT;
+  }
+  return limit;
+};
+
+const normalizeOffset = (value) => {
+  const offset = Number(value);
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    return 0;
+  }
+  return offset;
+};
+
+const normalizeRecentLimit = (value) => {
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_LIST_LIMIT) {
+    return DEFAULT_RECENT_LIMIT;
+  }
+  return limit;
+};
+
 export const listTransactions = async (
   { userId, type, monthStart, monthEnd, categoryId, limit, offset },
   deps = {}
@@ -254,6 +282,9 @@ export const listTransactions = async (
     params.push(categoryId);
   }
 
+  const safeLimit = normalizeListLimit(limit);
+  const safeOffset = normalizeOffset(offset);
+
   const sql = `
     SELECT
       t.id,
@@ -272,9 +303,8 @@ export const listTransactions = async (
       ON c.id = t.category_id AND c.user_id = t.user_id AND c.type = t.type
     WHERE ${where.join(" AND ")}
     ORDER BY t.transaction_date DESC, t.id DESC
-    LIMIT ? OFFSET ?
+    LIMIT ${safeLimit} OFFSET ${safeOffset}
   `;
-  params.push(limit, offset);
 
   const [rows] = await db.execute(sql, params);
   return rows.map(mapTransaction);
@@ -298,6 +328,8 @@ export const getSummary = async ({ userId, monthStart, monthEnd, recentLimit }, 
   const totalIncomePaise = Number(totals.total_income_paise || 0);
   const totalExpensePaise = Number(totals.total_expense_paise || 0);
 
+  const safeRecentLimit = normalizeRecentLimit(recentLimit);
+
   const [recentRows] = await db.execute(
     `
       SELECT
@@ -317,9 +349,9 @@ export const getSummary = async ({ userId, monthStart, monthEnd, recentLimit }, 
         ON c.id = t.category_id AND c.user_id = t.user_id AND c.type = t.type
       WHERE t.user_id = ? AND t.transaction_date >= ? AND t.transaction_date < ?
       ORDER BY t.transaction_date DESC, t.id DESC
-      LIMIT ?
+      LIMIT ${safeRecentLimit}
     `,
-    [userId, monthStart, monthEnd, recentLimit]
+    [userId, monthStart, monthEnd]
   );
 
   return {
